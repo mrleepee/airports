@@ -21,21 +21,29 @@ def main():
     run = {"at": now.isoformat(timespec="seconds"), "ok": {}, "err": {}}
     for t, kind in (("L", "arrival"), ("S", "departure")):
         try:
-            rows = fetch(t); n = 0
+            rows = fetch(t); groups = {}
             for x in rows:
                 if x["fecha"] != today: continue
-                n += 1
-                key = f'{kind}|{x["numVuelo"]}|{x["compania"]}|{x["horaProgramada"]}|{x["iataOtro"]}'
+                groups.setdefault(f'{kind}|{x["numVuelo"]}|{x["compania"]}|{x["horaProgramada"]}|{x["iataOtro"]}', []).append(x)
+            for key, xs in groups.items():
+                # Aena can list one flight twice under the same key, with copies that disagree (one carries a
+                # status and terminal, the other is blank). Keep the copy with a status as the main record,
+                # keep every copy in feed_copies, and list the fields that disagree in feed_conflicts.
+                x = max(xs, key=lambda r: bool(r.get("estado")))
+                raw = {k: v for k, v in x.items() if not k.startswith("urlLogo")}
                 rec = {"date": iso, "type": kind, "flight": f'{x["iataCompania"]}{x["numVuelo"]}',
                   "airline": x.get("nombreCompania"), "other_airport": x.get("iataOtro"), "other_city": x.get("ciudadIataOtro"),
                   "scheduled": x["horaProgramada"], "estimated_date": x.get("fechaEstimada"), "estimated": x.get("horaEstimada"),
                   "status_code": x.get("estado"), "terminal": x.get("terminal"), "aircraft": x.get("tipoAeronave"),
-                  "gate": x.get("puertaPrimera"), "belt": x.get("cintaPrimera"), "raw": {k: v for k, v in x.items() if not k.startswith("urlLogo")},
+                  "gate": x.get("puertaPrimera"), "belt": x.get("cintaPrimera"), "raw": raw,
                   "source": URL.format(t), "collected_at": run["at"]}
+                if len(xs) > 1:
+                    rec["feed_copies"] = [{k: v for k, v in r.items() if not k.startswith("urlLogo")} for r in xs]
+                    rec["feed_conflicts"] = sorted(k for k in raw if len({str(r.get(k)) for r in xs}) > 1)
                 old = db["flights"].get(key)
                 rec["first_seen"] = old["first_seen"] if old else run["at"]
                 db["flights"][key] = rec
-            run["ok"][kind] = n
+            run["ok"][kind] = len(groups)
         except Exception as e:
             run["err"][kind] = repr(e)
     db["runs"].append(run)
