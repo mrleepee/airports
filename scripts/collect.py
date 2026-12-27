@@ -51,10 +51,32 @@ def report(db, iso):
             o.append(f'| {f["flight"]} | {f["airline"]} | {f["other_city"]} ({f["other_airport"]}) | {f["scheduled"][:5]} | {(f["estimated"] or "")[:5]} | {f["status_code"] or "-"} ({LABELS.get(f["status_code"],"unknown code")}) |')
         return rows, "\n".join(o)
     A, at = tab("arrival"); D, dt = tab("departure")
-    delayed = [f for f in F if f["estimated"] and f["estimated"][:5] > f["scheduled"][:5] and
-               (int(f["estimated"][:2])*60+int(f["estimated"][3:5]) - int(f["scheduled"][:2])*60-int(f["scheduled"][3:5])) >= 15]
+    from collections import Counter
+    def tot(kind): return ", ".join(f"{k or 'none'} {v}" for k, v in Counter(f["status_code"] for f in F if f["type"] == kind).most_common()) or "none"
+    def mins(hhmm): return int(hhmm[:2]) * 60 + int(hhmm[3:5])
+    def delay(f):  # signed minutes vs schedule, wrapping across midnight; None without an estimate
+        if not f["estimated"]: return None
+        d = (mins(f["estimated"]) - mins(f["scheduled"])) % 1440
+        return d - 1440 if d > 720 else d
+    delayed = [f for f in F if (delay(f) or 0) >= 15]
     canc = [f for f in F if f["status_code"] in ("CAN",)]
-    abn = [f for f in F if f["status_code"] in ("CAN", "DIV", "RET", "HOR")]
+    exc = []
+    for f in sorted(F, key=lambda f: (f["type"], f["scheduled"])):
+        why = []
+        if f["status_code"] == "CAN": why.append("CANCELLED")
+        if f["status_code"] == "DIV": why.append("DIVERTED")
+        if f["status_code"] in ("RET", "HOR"): why.append(f'status {f["status_code"]}')
+        d = delay(f)
+        if d is not None and d >= 15: why.append(f"{d} min late")
+        if f["status_code"] not in LABELS: why.append("raw status code not mapped; final status unconfirmed")
+        if why: exc.append(f'- {f["type"]} {f["flight"]} ({f["other_airport"]}) sched {f["scheduled"][:5]} est {(f["estimated"] or "")[:5]} status {f["status_code"]}: ' + "; ".join(why))
+    first_run = db["runs"][0]["at"]; last_run = db["runs"][-1]["at"]
+    earliest = min((f["scheduled"][:5] for f in F), default="n/a")
+    later = sum(1 for f in F if f["scheduled"][:5] > last_run[11:16])
+    completeness = (f"Complete: not confirmed. First run for this date: {first_run}; earliest scheduled flight in the data: {earliest}. "
+        "Aena's feed lists flights only from roughly the last hour onward (see README), so flights that landed or departed before the first run's window are not in this dataset. "
+        f"Statuses are the latest observation (last run {last_run}); {later} flights scheduled after that time had not operated, so their final status is unconfirmed. "
+        "Only the latest observation per flight is stored, so status changes between runs are not kept. Labels are inferred from raw codes; raw codes are preserved.")
     last = db["runs"][-1]["at"]; fails = [r for r in db["runs"] if r["err"]]
     md = f"""# ALC daily report {iso}
 ## Daily Summary
@@ -62,16 +84,18 @@ def report(db, iso):
 - Arrivals collected: {len(A)}
 - Departures collected: {len(D)}
 - Cancellations: {len(canc)}
-- Delayed (estimate >= 15 min after schedule): {len(delayed)}
+- Delayed (estimate >= 15 min after schedule, midnight-aware): {len(delayed)}
+- Arrival status codes (raw): {tot('arrival')}
+- Departure status codes (raw): {tot('departure')}
 - Collection runs: {len(db['runs'])} (first {db['runs'][0]['at']}, last {last}); failed runs: {len(fails)}
 ## Arrivals
 {at}
 ## Departures
 {dt}
 ## Exceptions
-""" + ("\n".join(f'- {f["type"]} {f["flight"]} sched {f["scheduled"][:5]} est {(f["estimated"] or "")[:5]} status {f["status_code"]}' for f in {id(f): f for f in delayed+abn}.values()) or "- none") + """
+""" + ("\n".join(exc) or "- none") + f"""
 ## Data completeness
-Not confirmed complete unless stated by the reporter; see README for limitations.
+{completeness}
 """
     open(os.path.join(ROOT, "reports", iso + ".md"), "w").write(md)
 main()
