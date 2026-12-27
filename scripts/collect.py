@@ -33,7 +33,17 @@ def main():
                   "gate": x.get("puertaPrimera"), "belt": x.get("cintaPrimera"), "raw": {k: v for k, v in x.items() if not k.startswith("urlLogo")},
                   "source": URL.format(t), "collected_at": run["at"]}
                 old = db["flights"].get(key)
+                # Aena can list one flight several times with different status/aircraft/terminal
+                # (2026-12-27: 93 departure keys). Keep every distinct raw row as an observation, and
+                # never let a blank-status duplicate replace a row that already carries a status.
+                obs = old.get("observations", [{"collected_at": old["collected_at"], "raw": old["raw"]}]) if old else []
+                if not any(o["raw"] == rec["raw"] for o in obs):
+                    obs.append({"collected_at": run["at"], "raw": rec["raw"]})
+                rec["observations"] = obs
                 rec["first_seen"] = old["first_seen"] if old else run["at"]
+                if old and not rec["status_code"] and old["status_code"]:
+                    old["observations"] = obs
+                    continue
                 db["flights"][key] = rec
             run["ok"][kind] = n
         except Exception as e:
